@@ -8,6 +8,7 @@ experiment:
   project: "btl-dl-translation-iwslt15"
   seed: 42
   device: "cuda"
+  multi_gpu: true
 
 data:
   train_src: "data/processed/train.en"

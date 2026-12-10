@@ -115,6 +115,11 @@ def parse_args():
         default=None,
         help="Ghi đè độ dài chuỗi tối đa khi huấn luyện",
     )
+    parser.add_argument(
+        "--multi_gpu",
+        action="store_true",
+        help="Bật DataParallel khi máy có từ 2 GPU trở lên (ví dụ Kaggle T4 x2)",
+    )
     return parser.parse_args()
 
 
@@ -225,7 +230,7 @@ def train_one_epoch(
                 tgt_label.reshape(-1),
             )
 
-        # Backward pass có scale gradient
+        # Backward pass có scale gradient (trên raw_model.parameters() khi dùng DataParallel)
         if use_amp:
             scaler.scale(loss).backward()
             if clip_grad > 0:
@@ -341,6 +346,8 @@ def main():
         config["training"]["lr_scheduler"] = args.lr_scheduler
     if args.max_seq_len is not None:
         config["data"]["max_seq_len"] = args.max_seq_len
+    if args.multi_gpu:
+        config["experiment"]["multi_gpu"] = True
 
     # Đồng bộ tên run W&B theo quy ước Mục 8.2: seq2seq-<attention>-<tokenizer>
     if args.tokenizer is not None or args.attention is not None:
@@ -444,9 +451,16 @@ def main():
         use_input_feeding=use_input_feeding,
     ).to(device)
 
-    # Đếm số lượng tham số huấn luyện
-    total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    # Đếm số lượng tham số huấn luyện trên model gốc trước khi bọc DataParallel
+    raw_model = model
+    total_params = sum(p.numel() for p in raw_model.parameters() if p.requires_grad)
     print(f"[INFO] Input Feeding: {use_input_feeding} | Tổng số tham số: {total_params:,}")
+
+    use_multi_gpu = bool(config["experiment"].get("multi_gpu", False))
+    if use_multi_gpu and device.type == "cuda" and torch.cuda.device_count() > 1:
+        gpu_count = torch.cuda.device_count()
+        print(f"[INFO] Kích hoạt Multi-GPU DataParallel trên {gpu_count} GPUs!")
+        model = nn.DataParallel(model)
 
     # 6. Khởi tạo Optimizer, LR Scheduler & Loss Criterion
     train_cfg = config["training"]
@@ -569,9 +583,10 @@ def main():
                 "model_type": "seq2seq",
                 "tokenizer_type": config["tokenizer"].get("type", "word"),
                 "epoch": epoch,
-                "model_state_dict": model.state_dict(),
+                "model_state_dict": raw_model.state_dict(),
                 "optimizer_state_dict": optimizer.state_dict(),
                 "val_loss": val_loss,
+                "val_ppl": val_ppl,
                 "val_bleu": 0.0,  # Sẽ được cập nhật khi chạy eval.py
                 "config": config,
                 "src_vocab_size": src_vocab_size,

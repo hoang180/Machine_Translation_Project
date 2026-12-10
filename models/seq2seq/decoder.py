@@ -147,6 +147,9 @@ class LSTMDecoder(nn.Module):
         else:
             lstm_input = embedded
 
+        # Đảm bảo vùng nhớ trọng số liên tục khi chạy Multi-GPU DataParallel
+        self.lstm.flatten_parameters()
+
         # 2. Bước LSTM: cập nhật hidden và cell
         # rnn_out shape: (B, 1, dec_hidden_size)
         rnn_out, (hidden, cell) = self.lstm(lstm_input, (hidden, cell))

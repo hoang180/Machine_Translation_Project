@@ -95,6 +95,9 @@ class BiLSTMEncoder(nn.Module):
         # 1. Embedding + Dropout: (B, src_len) -> (B, src_len, embed_size)
         embedded = self.dropout(self.embedding(src))
 
+        # Đảm bảo vùng nhớ trọng số liên tục khi chạy Multi-GPU DataParallel
+        self.lstm.flatten_parameters()
+
         # 2. Xử lý qua BiLSTM (có hỗ trợ pack_padded_sequence nếu có src_lengths)
         if src_lengths is not None:
             # Chuyển độ dài về CPU (bắt buộc với pack_padded_sequence trong PyTorch)

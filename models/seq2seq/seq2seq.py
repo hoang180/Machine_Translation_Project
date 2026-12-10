@@ -32,6 +32,7 @@ class Seq2seqModel(nn.Module):
         pad_idx: int = 0,
         attention_type: str = "luong",
         luong_method: str = "general",
+        use_input_feeding: bool = False,
     ):
         """
         Args:
@@ -45,11 +46,13 @@ class Seq2seqModel(nn.Module):
             pad_idx: Index của token <pad> (mặc định 0 theo Contract).
             attention_type: 'luong' hoặc 'bahdanau'.
             luong_method: 'general', 'dot', hoặc 'concat' (nếu dùng Luong).
+            use_input_feeding: Bật Input Feeding (mặc định False để tương thích hoàn toàn bản baseline).
         """
         super().__init__()
         self.src_vocab_size = src_vocab_size
         self.tgt_vocab_size = tgt_vocab_size
         self.pad_idx = pad_idx
+        self.use_input_feeding = use_input_feeding
 
         # Khởi tạo Encoder
         self.encoder = BiLSTMEncoder(
@@ -76,7 +79,16 @@ class Seq2seqModel(nn.Module):
             pad_idx=pad_idx,
             attention_type=attention_type,
             luong_method=luong_method,
+            use_input_feeding=use_input_feeding,
         )
+
+    def _precompute_encoder_proj(self, encoder_outputs: torch.Tensor) -> torch.Tensor | None:
+        """Chiếu trước encoder_outputs 1 lần ngoài vòng lặp giải mã (tăng tốc cả Luong và Bahdanau)."""
+        if hasattr(self.decoder.attention, "linear_in"):
+            return self.decoder.attention.linear_in(encoder_outputs)
+        if hasattr(self.decoder.attention, "W_h"):
+            return self.decoder.attention.W_h(encoder_outputs)
+        return None
 
     def forward(
         self,
@@ -110,9 +122,7 @@ class Seq2seqModel(nn.Module):
         encoder_outputs, (hidden, cell) = self.encoder(src, src_lengths=src_lengths)
 
         # Tối ưu hóa GPU (Tăng tốc 3x): Chiếu trước encoder_outputs 1 lần duy nhất ngoài vòng lặp
-        projected_enc = None
-        if hasattr(self.decoder.attention, "linear_in"):
-            projected_enc = self.decoder.attention.linear_in(encoder_outputs)
+        projected_enc = self._precompute_encoder_proj(encoder_outputs)
 
         # Tensor chứa toàn bộ logits đầu ra: (B, tgt_len - 1, tgt_vocab_size)
         all_logits = torch.zeros(
@@ -128,18 +138,25 @@ class Seq2seqModel(nn.Module):
 
         # Token đầu vào đầu tiên: thường là token <sos> tại vị trí index 0 của tgt_input
         input_token = tgt_input[:, 0]
+        prev_attn_hidden = None
 
         # 2. Vòng lặp giải mã qua từng bước thời gian t = 0..tgt_len-2
         for t in range(tgt_len_minus_1):
             # Tính toán 1 bước qua Decoder (dùng projected_enc đã tính sẵn)
-            step_logits, hidden, cell, step_attn = self.decoder.forward_step(
+            step_out = self.decoder.forward_step(
                 input_token=input_token,
                 hidden=hidden,
                 cell=cell,
                 encoder_outputs=encoder_outputs,
                 src_mask=src_mask,
                 projected_enc=projected_enc,
+                prev_attn_hidden=prev_attn_hidden,
+                return_attn_hidden=self.use_input_feeding,
             )
+            if self.use_input_feeding:
+                step_logits, hidden, cell, step_attn, prev_attn_hidden = step_out
+            else:
+                step_logits, hidden, cell, step_attn = step_out
 
             # Lưu logits tại bước t
             all_logits[:, t, :] = step_logits
@@ -180,15 +197,14 @@ class Seq2seqModel(nn.Module):
             encoder_state: dict chứa thông tin trạng thái để truyền vào decode_step()
         """
         encoder_outputs, (init_hidden, init_cell) = self.encoder(src)
-        projected_enc = None
-        if hasattr(self.decoder.attention, "linear_in"):
-            projected_enc = self.decoder.attention.linear_in(encoder_outputs)
+        projected_enc = self._precompute_encoder_proj(encoder_outputs)
         return {
             "encoder_outputs": encoder_outputs,
             "projected_enc": projected_enc,
             "hidden": init_hidden,
             "cell": init_cell,
             "src_mask": src_mask,
+            "prev_attn_hidden": None,
         }
 
     def decode_step(
@@ -205,16 +221,24 @@ class Seq2seqModel(nn.Module):
         hidden = encoder_state["hidden"]
         cell = encoder_state["cell"]
         src_mask = encoder_state.get("src_mask", None)
+        prev_attn_hidden = encoder_state.get("prev_attn_hidden", None)
 
         # Tính toán bước kế tiếp
-        step_logits, new_hidden, new_cell, step_attn = self.decoder.forward_step(
+        step_out = self.decoder.forward_step(
             input_token=last_token,
             hidden=hidden,
             cell=cell,
             encoder_outputs=encoder_outputs,
             src_mask=src_mask,
             projected_enc=projected_enc,
+            prev_attn_hidden=prev_attn_hidden,
+            return_attn_hidden=self.use_input_feeding,
         )
+        if self.use_input_feeding:
+            step_logits, new_hidden, new_cell, step_attn, new_attn_hidden = step_out
+        else:
+            step_logits, new_hidden, new_cell, step_attn = step_out
+            new_attn_hidden = None
 
         # Cập nhật trạng thái mới cho bước tiếp theo
         updated_state = {
@@ -223,6 +247,7 @@ class Seq2seqModel(nn.Module):
             "hidden": new_hidden,
             "cell": new_cell,
             "src_mask": src_mask,
+            "prev_attn_hidden": new_attn_hidden,
         }
 
         # Định dạng shape attention theo chuẩn Contract (B_beam, 1, src_len)

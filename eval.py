@@ -96,6 +96,7 @@ def load_model_from_checkpoint(checkpoint_path: str, device: str = "cpu"):
             pad_idx=PAD_IDX,
             attention_type=m_cfg.get("attention_type", "luong"),
             luong_method=m_cfg.get("luong_method", "general"),
+            use_input_feeding=bool(m_cfg.get("use_input_feeding", False)),
         )
     elif model_type == "transformer":
         from models.transformer.transformer import TransformerModel

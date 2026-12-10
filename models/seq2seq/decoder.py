@@ -33,6 +33,7 @@ class LSTMDecoder(nn.Module):
         pad_idx: int = 0,
         attention_type: str = "luong",
         luong_method: str = "general",
+        use_input_feeding: bool = False,
     ):
         """
         Args:
@@ -45,6 +46,7 @@ class LSTMDecoder(nn.Module):
             pad_idx: Index của token <pad> (mặc định 0).
             attention_type: 'luong' hoặc 'bahdanau'.
             luong_method: 'general', 'dot', hoặc 'concat' (nếu dùng Luong).
+            use_input_feeding: Bật Input Feeding (Luong et al., 2015) nối s_tilde_{t-1} vào input LSTM.
         """
         super().__init__()
         self.tgt_vocab_size = tgt_vocab_size
@@ -53,6 +55,7 @@ class LSTMDecoder(nn.Module):
         self.enc_output_size = enc_output_size
         self.num_layers = num_layers
         self.pad_idx = pad_idx
+        self.use_input_feeding = use_input_feeding
 
         # Tầng nhúng từ đích
         self.embedding = nn.Embedding(
@@ -63,9 +66,10 @@ class LSTMDecoder(nn.Module):
 
         self.dropout = nn.Dropout(dropout)
 
-        # Mạng LSTM 1 chiều cho Decoder
+        # Mạng LSTM 1 chiều cho Decoder (nếu bật Input Feeding thì nối thêm dec_hidden_size)
+        lstm_input_size = embed_size + dec_hidden_size if use_input_feeding else embed_size
         self.lstm = nn.LSTM(
-            input_size=embed_size,
+            input_size=lstm_input_size,
             hidden_size=dec_hidden_size,
             num_layers=num_layers,
             bidirectional=False,
@@ -103,7 +107,9 @@ class LSTMDecoder(nn.Module):
         encoder_outputs: torch.Tensor,
         src_mask: torch.Tensor = None,
         projected_enc: torch.Tensor = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        prev_attn_hidden: torch.Tensor = None,
+        return_attn_hidden: bool = False,
+    ) -> tuple:
         """
         Thực hiện một bước tính toán giải mã tại bước thời gian t:
         Args:
@@ -112,6 +118,8 @@ class LSTMDecoder(nn.Module):
             cell: Trạng thái ô nhớ của Decoder, shape: (num_layers, batch_size, dec_hidden_size)
             encoder_outputs: Toàn bộ đầu ra Encoder, shape: (batch_size, src_len, enc_output_size)
             src_mask: Mặt nạ che padding câu nguồn, shape: (batch_size, src_len), True tại <pad>
+            prev_attn_hidden: Vector ngữ cảnh tổng hợp s_tilde_{t-1} khi bật Input Feeding, shape: (B, dec_hidden_size)
+            return_attn_hidden: Nếu True, trả thêm raw_attn_hidden làm đầu vào cho bước kế tiếp.
 
         Returns:
             step_logits: Logits phân phối từ vựng tại bước t, shape: (batch_size, tgt_vocab_size)
@@ -126,9 +134,22 @@ class LSTMDecoder(nn.Module):
         # 1. Embedding + Dropout: (B, 1) -> (B, 1, embed_size)
         embedded = self.dropout(self.embedding(input_token))
 
+        # 1b. Input Feeding: ghép [embedded; s_tilde_{t-1}] vào LSTM nếu được bật
+        if self.use_input_feeding:
+            if prev_attn_hidden is None:
+                prev_attn_hidden = torch.zeros(
+                    embedded.size(0),
+                    self.dec_hidden_size,
+                    device=embedded.device,
+                    dtype=embedded.dtype,
+                )
+            lstm_input = torch.cat([embedded, prev_attn_hidden.unsqueeze(1)], dim=-1)
+        else:
+            lstm_input = embedded
+
         # 2. Bước LSTM: cập nhật hidden và cell
         # rnn_out shape: (B, 1, dec_hidden_size)
-        rnn_out, (hidden, cell) = self.lstm(embedded, (hidden, cell))
+        rnn_out, (hidden, cell) = self.lstm(lstm_input, (hidden, cell))
 
         # Trạng thái ẩn tầng trên cùng tại bước hiện tại: (B, dec_hidden_size)
         cur_hidden = hidden[-1]
@@ -145,11 +166,13 @@ class LSTMDecoder(nn.Module):
         cat_features = torch.cat([cur_hidden, context], dim=1)
 
         # Ánh xạ qua tầng Linear kết hợp tanh: (B, dec_hidden_size)
-        attentional_hidden = torch.tanh(self.fc_concat(cat_features))
-        attentional_hidden = self.dropout(attentional_hidden)
+        raw_attn_hidden = torch.tanh(self.fc_concat(cat_features))
+        attentional_hidden = self.dropout(raw_attn_hidden)
 
         # 5. Chiếu ra không gian từ điển đích: (B, tgt_vocab_size)
         step_logits = self.classifier(attentional_hidden)
 
+        if return_attn_hidden:
+            return step_logits, hidden, cell, step_attn, raw_attn_hidden
         return step_logits, hidden, cell, step_attn
 

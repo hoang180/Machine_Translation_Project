@@ -17,6 +17,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import torch
 import torch.nn as nn
 from utils.common import get_dummy_batch, set_seed, PAD_IDX
+from utils.beam_search import greedy_decode, beam_search_decode
+from utils.loss import LabelSmoothingLoss
 from models.seq2seq import Seq2seqModel
 
 
@@ -131,8 +133,35 @@ def test_seq2seq_pipeline():
     assert attn_b.shape == expected_attn_shape
     print(f"✓ Test 7: Bahdanau Attention PASSED! Shape: {logits_b.shape}")
 
+    # 8. Test nâng cấp Input Feeding + LabelSmoothingLoss + Greedy/Beam Search
+    model_improved = Seq2seqModel(
+        src_vocab_size=src_vocab,
+        tgt_vocab_size=tgt_vocab,
+        embed_size=64,
+        enc_hidden_size=128,
+        dec_hidden_size=128,
+        num_layers=2,
+        dropout=0.1,
+        pad_idx=PAD_IDX,
+        attention_type="bahdanau",
+        use_input_feeding=True,
+    )
+    logits_imp, attn_imp = model_improved(src, tgt_input, src_mask=src_mask, src_lengths=src_lengths, return_attention=True)
+    assert logits_imp.shape == expected_logits_shape
+    assert attn_imp.shape == expected_attn_shape
+
+    ls_loss = LabelSmoothingLoss(vocab_size=tgt_vocab, padding_idx=PAD_IDX, smoothing=0.1)(
+        logits_imp.reshape(-1, tgt_vocab), tgt_label.reshape(-1)
+    )
+    ls_loss.backward()
+
+    greedy_ids, _ = greedy_decode(model_improved, src[:1], src_mask[:1], max_len=8, device="cpu")
+    beam_ids, beam_attn = beam_search_decode(model_improved, src[:1], src_mask[:1], beam_size=3, max_len=8, device="cpu")
+    assert isinstance(greedy_ids, list) and isinstance(beam_ids, list)
+    print(f"✓ Test 8: Input Feeding + LabelSmoothing + Beam Search PASSED! (len={len(beam_ids)})")
+
     print("=" * 60)
-    print("TẤT CẢ 7 BÀI TEST ĐỀU ĐÃ VƯỢT QUA XUẤT SẮC 100%!")
+    print("TẤT CẢ 8 BÀI TEST ĐỀU ĐÃ VƯỢT QUA XUẤT SẮC 100%!")
     print("=" * 60)
 
 

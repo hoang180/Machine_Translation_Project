@@ -151,7 +151,8 @@ class BahdanauAttention(nn.Module):
         proj_s = self.W_s(dec_hidden).unsqueeze(1)
 
         # encoder_outputs: (B, src_len, enc_output_size) -> (B, src_len, attn_hidden_size)
-        proj_h = self.W_h(encoder_outputs)
+        # Dùng projected_enc đã chiếu sẵn ngoài vòng lặp giải mã nếu có
+        proj_h = projected_enc if projected_enc is not None else self.W_h(encoder_outputs)
 
         # Additive: (B, src_len, attn_hidden_size)
         energy = torch.tanh(proj_s + proj_h)

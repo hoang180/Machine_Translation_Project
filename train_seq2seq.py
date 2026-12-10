@@ -38,6 +38,7 @@ from utils.common import (
 )
 from models.seq2seq import Seq2seqModel
 from utils.beam_search import greedy_decode
+from utils.loss import LabelSmoothingLoss
 
 
 def parse_args():
@@ -89,6 +90,30 @@ def parse_args():
         type=str,
         default=None,
         help="Ghi đè thư mục lưu checkpoint",
+    )
+    parser.add_argument(
+        "--input_feeding",
+        action="store_true",
+        help="Bật Input Feeding (Luong et al., 2015) cho LSTM Decoder",
+    )
+    parser.add_argument(
+        "--label_smoothing",
+        type=float,
+        default=None,
+        help="Hệ số Label Smoothing Loss (ví dụ 0.1; 0.0 = CrossEntropy chuẩn)",
+    )
+    parser.add_argument(
+        "--lr_scheduler",
+        type=str,
+        choices=["none", "plateau"],
+        default=None,
+        help="Bộ điều chỉnh learning rate ('none' hoặc 'plateau')",
+    )
+    parser.add_argument(
+        "--max_seq_len",
+        type=int,
+        default=None,
+        help="Ghi đè độ dài chuỗi tối đa khi huấn luyện",
     )
     return parser.parse_args()
 
@@ -226,14 +251,18 @@ def evaluate(
     criterion: nn.Module,
     device: torch.device,
     tgt_vocab_size: int,
+    ce_criterion: nn.Module = None,
 ) -> tuple[float, float]:
     """
-    Đánh giá mô hình trên tập validation (dùng autocast để tăng tốc).
+    Đánh giá mô hình trên tập validation (PPL luôn tính theo Cross-Entropy chuẩn).
     """
     model.eval()
     total_loss = 0.0
+    total_ce = 0.0
     num_batches = len(dataloader)
     use_amp = (device.type == "cuda")
+    if ce_criterion is None:
+        ce_criterion = criterion
 
     with torch.no_grad():
         for batch in tqdm(dataloader, desc="Evaluating", leave=False):
@@ -257,14 +286,16 @@ def evaluate(
                     return_attention=False,
                 )
 
-                loss = criterion(
-                    logits.reshape(-1, tgt_vocab_size),
-                    tgt_label.reshape(-1),
-                )
+                flat_logits = logits.reshape(-1, tgt_vocab_size)
+                flat_label = tgt_label.reshape(-1)
+                loss = criterion(flat_logits, flat_label)
+                ce_loss = ce_criterion(flat_logits.float(), flat_label)
             total_loss += loss.item()
+            total_ce += ce_loss.item()
 
     avg_loss = total_loss / max(1, num_batches)
-    perplexity = math.exp(min(avg_loss, 100))
+    avg_ce = total_ce / max(1, num_batches)
+    perplexity = math.exp(min(avg_ce, 100))
     return avg_loss, perplexity
 
 
@@ -302,6 +333,14 @@ def main():
         config["model"]["attention_type"] = args.attention
     if args.save_dir is not None:
         config["training"]["save_dir"] = args.save_dir
+    if args.input_feeding:
+        config["model"]["use_input_feeding"] = True
+    if args.label_smoothing is not None:
+        config["training"]["label_smoothing"] = args.label_smoothing
+    if args.lr_scheduler is not None:
+        config["training"]["lr_scheduler"] = args.lr_scheduler
+    if args.max_seq_len is not None:
+        config["data"]["max_seq_len"] = args.max_seq_len
 
     # Đồng bộ tên run W&B theo quy ước Mục 8.2: seq2seq-<attention>-<tokenizer>
     if args.tokenizer is not None or args.attention is not None:
@@ -390,6 +429,7 @@ def main():
 
     # 5. Khởi tạo Mô hình Seq2seq
     model_cfg = config["model"]
+    use_input_feeding = bool(model_cfg.get("use_input_feeding", False))
     model = Seq2seqModel(
         src_vocab_size=src_vocab_size,
         tgt_vocab_size=tgt_vocab_size,
@@ -401,20 +441,43 @@ def main():
         pad_idx=PAD_IDX,
         attention_type=model_cfg.get("attention_type", "luong"),
         luong_method=model_cfg.get("luong_method", "general"),
+        use_input_feeding=use_input_feeding,
     ).to(device)
 
     # Đếm số lượng tham số huấn luyện
     total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"[INFO] Tổng số tham số mô hình (Trainable Parameters): {total_params:,}")
+    print(f"[INFO] Input Feeding: {use_input_feeding} | Tổng số tham số: {total_params:,}")
 
-    # 6. Khởi tạo Optimizer & Loss Criterion
+    # 6. Khởi tạo Optimizer, LR Scheduler & Loss Criterion
     train_cfg = config["training"]
     lr = float(train_cfg.get("learning_rate", 0.001))
     weight_decay = float(train_cfg.get("weight_decay", 1e-4))
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
+    lr_scheduler_type = str(train_cfg.get("lr_scheduler", "none")).lower()
+    scheduler = None
+    if lr_scheduler_type == "plateau":
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer,
+            mode="min",
+            factor=float(train_cfg.get("lr_factor", 0.5)),
+            patience=int(train_cfg.get("lr_patience", 2)),
+            min_lr=float(train_cfg.get("min_lr", 1e-5)),
+        )
+        print("[INFO] Đã bật LR Scheduler: ReduceLROnPlateau")
+
     # Bắt buộc ignore_index = PAD_IDX (0) theo chuẩn Contract
-    criterion = nn.CrossEntropyLoss(ignore_index=PAD_IDX)
+    label_smoothing = float(train_cfg.get("label_smoothing", 0.0))
+    ce_criterion = nn.CrossEntropyLoss(ignore_index=PAD_IDX)
+    if label_smoothing > 0.0:
+        criterion = LabelSmoothingLoss(
+            vocab_size=tgt_vocab_size,
+            padding_idx=PAD_IDX,
+            smoothing=label_smoothing,
+        )
+        print(f"[INFO] Đã bật Label Smoothing Loss: smoothing={label_smoothing}")
+    else:
+        criterion = ce_criterion
 
     # Khởi tạo GradScaler cho Automatic Mixed Precision (Tăng tốc Tensor Cores trên GPU T4)
     scaler = get_grad_scaler("cuda") if device.type == "cuda" else None
@@ -466,7 +529,11 @@ def main():
             criterion=criterion,
             device=device,
             tgt_vocab_size=tgt_vocab_size,
+            ce_criterion=ce_criterion,
         )
+
+        if scheduler is not None:
+            scheduler.step(val_loss)
 
         epoch_time = time.time() - start_time
 

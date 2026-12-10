@@ -8,6 +8,7 @@ Chức năng: Demo dịch máy Anh - Việt tương tác (CLI hoặc Gradio Web 
 """
 
 import os
+import re
 import sys
 import time
 import argparse
@@ -81,6 +82,21 @@ def parse_args():
     return parser.parse_args()
 
 
+def format_demo_input(text: str) -> str:
+    """
+    Chuẩn hóa văn bản nhập tay theo định dạng IWSLT'15:
+    tách dấu câu dính liền từ (ví dụ 'cute.' -> 'cute .', 'it\\'s' -> 'it \\'s')
+    để tránh từ điển Word/BPE đánh nhầm thành <unk>.
+    """
+    cleaned = normalize_text(text, is_vietnamese=False)
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"([,?!;:])", r" \1 ", cleaned)
+    cleaned = re.sub(r"\.(?=\s|$)", " . ", cleaned)
+    cleaned = re.sub(r"(?i)\b([a-z]+)('s|'re|'ve|'ll|'d|'m)\b", r"\1 \2", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def translate_sentence(
     text: str,
     model,
@@ -97,7 +113,7 @@ def translate_sentence(
     """
     Dịch một câu tiếng Anh sang tiếng Việt, đo thời gian và vẽ Attention Heatmap (nếu có save_attn_path).
     """
-    cleaned = normalize_text(text, is_vietnamese=False)
+    cleaned = format_demo_input(text)
     if not cleaned:
         return {"translation": "", "time_ms": 0.0, "attn_path": None}
 
@@ -202,6 +218,9 @@ def run_cli(models_info: list[dict], args, device: str):
             break
 
         step += 1
+        if cleaned_preview := format_demo_input(text):
+            if cleaned_preview[-1] not in ".?!":
+                print("[Gợi ý] Kết thúc câu bằng dấu . hoặc ? giúp mô hình không ngắt câu sớm.")
         print("-" * 65)
         for m in models_info:
             attn_file = os.path.join(args.save_dir, f"sample_{step}_{m['name'].lower()}.png")

@@ -1,0 +1,63 @@
+# ==============================================================================
+# Cấu hình nâng cấp (Seq2seq Improved) — Hướng phát triển mở rộng
+# Phụ trách: Hoàng (Phần 2) | Giữ nguyên baseline ở configs/seq2seq_config.yaml
+# ==============================================================================
+
+experiment:
+  name: "seq2seq-bahdanau-bpe-improved"
+  project: "btl-dl-translation-iwslt15"
+  seed: 42
+  device: "cuda"
+
+data:
+  train_src: "data/processed/train.en"
+  train_tgt: "data/processed/train.vi"
+  val_src: "data/processed/tst2012.en"
+  val_tgt: "data/processed/tst2012.vi"
+  test_src: "data/processed/tst2013.en"
+  test_tgt: "data/processed/tst2013.vi"
+  max_seq_len: 100
+  batch_size: 128
+  num_workers: 2
+
+tokenizer:
+  type: "bpe"
+  src_vocab_size: 16000
+  tgt_vocab_size: 16000
+  pad_idx: 0
+  unk_idx: 1
+  sos_idx: 2
+  eos_idx: 3
+
+model:
+  embed_size: 256
+  enc_hidden_size: 512
+  dec_hidden_size: 512
+  num_layers: 2
+  dropout: 0.3
+  attention_type: "bahdanau"
+  luong_method: "general"
+  use_input_feeding: true
+
+training:
+  epochs: 25
+  learning_rate: 0.001
+  optimizer: "adam"
+  weight_decay: 0.0001
+  lr_scheduler: "plateau"
+  lr_factor: 0.5
+  lr_patience: 2
+  min_lr: 0.00001
+  label_smoothing: 0.1
+  clip_grad: 1.0
+  teacher_forcing_ratio: 0.7
+  teacher_forcing_decay: 0.015
+  min_teacher_forcing: 0.4
+  save_dir: "checkpoints/seq2seq_improved"
+  save_best_metric: "val_loss"
+  patience: 6
+
+decoding:
+  beam_size: 4
+  alpha: 0.6
+  max_len: 60

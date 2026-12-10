@@ -124,14 +124,8 @@ class Seq2seqModel(nn.Module):
         # Tối ưu hóa GPU (Tăng tốc 3x): Chiếu trước encoder_outputs 1 lần duy nhất ngoài vòng lặp
         projected_enc = self._precompute_encoder_proj(encoder_outputs)
 
-        # Tensor chứa toàn bộ logits đầu ra: (B, tgt_len - 1, tgt_vocab_size)
-        all_logits = torch.zeros(
-            batch_size,
-            tgt_len_minus_1,
-            self.tgt_vocab_size,
-            device=src.device,
-            dtype=torch.float,
-        )
+        # Gom logits từng bước bằng list rồi stack cuối vòng lặp để giữ nguyên dtype FP16 (giảm 2x VRAM)
+        all_logits_list = []
 
         # List chứa attention weights của từng bước thời gian nếu cần xuất
         all_attentions = [] if return_attention else None
@@ -159,7 +153,7 @@ class Seq2seqModel(nn.Module):
                 step_logits, hidden, cell, step_attn = step_out
 
             # Lưu logits tại bước t
-            all_logits[:, t, :] = step_logits
+            all_logits_list.append(step_logits)
 
             # Lưu attention nếu có yêu cầu
             if return_attention:
@@ -173,6 +167,8 @@ class Seq2seqModel(nn.Module):
             # Nếu chưa phải bước cuối cùng:
             if t + 1 < tgt_len_minus_1:
                 input_token = tgt_input[:, t + 1] if is_teacher_force else top1
+
+        all_logits = torch.stack(all_logits_list, dim=1)
 
         # 3. Chuẩn hóa đầu ra theo đúng chuẩn Contract Mục 6.1
         if return_attention:

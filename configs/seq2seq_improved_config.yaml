@@ -8,7 +8,6 @@ experiment:
   project: "btl-dl-translation-iwslt15"
   seed: 42
   device: "cuda"
-  multi_gpu: true
 
 data:
   train_src: "data/processed/train.en"
@@ -17,8 +16,8 @@ data:
   val_tgt: "data/processed/tst2012.vi"
   test_src: "data/processed/tst2013.en"
   test_tgt: "data/processed/tst2013.vi"
-  max_seq_len: 100
-  batch_size: 128
+  max_seq_len: 80
+  batch_size: 64
   num_workers: 2
 
 tokenizer:
@@ -41,19 +40,20 @@ model:
   use_input_feeding: true
 
 training:
-  epochs: 25
+  epochs: 20
   learning_rate: 0.001
   optimizer: "adam"
   weight_decay: 0.0001
   lr_scheduler: "plateau"
   lr_factor: 0.5
-  lr_patience: 2
+  lr_patience: 4
   min_lr: 0.00001
-  label_smoothing: 0.1
+  label_smoothing: 0.05
   clip_grad: 1.0
-  teacher_forcing_ratio: 0.7
-  teacher_forcing_decay: 0.015
-  min_teacher_forcing: 0.4
+  grad_accum_steps: 1
+  teacher_forcing_ratio: 0.65
+  teacher_forcing_decay: 0.02
+  min_teacher_forcing: 0.3
   save_dir: "checkpoints/seq2seq_improved"
   save_best_metric: "val_loss"
   patience: 6

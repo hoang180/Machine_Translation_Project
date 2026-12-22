@@ -1,17 +1,3 @@
-"""
-Script: train_seq2seq.py
-Phụ trách: Hoàng (Phần 2)
-Chức năng: Huấn luyện mô hình Seq2seq LSTM + Attention (Luong/Bahdanau) cho bài toán Dịch máy Anh - Việt.
-Tuân thủ 100% Interface Contract (Mục 6, 8, 9 của file Quy ước 01).
-Hỗ trợ:
-- Đọc cấu hình từ file YAML (configs/seq2seq_config.yaml)
-- Chế độ nạp dữ liệu thật (từ data/dataset.py của Lê) HOẶC chế độ giả lập (--dummy) để test loop ngay
-- Teacher Forcing decaying theo từng epoch
-- Gradient Clipping chống exploding gradient
-- Lưu Checkpoint best_model.pt theo chuẩn dictionary Mục 8.1
-- Đồng bộ log chỉ số lên Weights & Biases (W&B)
-"""
-
 import os
 import sys
 import time
@@ -25,7 +11,6 @@ import torch
 import torch.nn as nn
 from tqdm import tqdm
 
-# Thêm thư mục gốc vào path để import
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from utils.common import (
@@ -38,7 +23,6 @@ from utils.common import (
 )
 from models.seq2seq import Seq2seqModel
 from utils.beam_search import greedy_decode
-
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Huấn luyện mô hình Seq2seq Anh - Việt (Hoàng - Phần 2)")
@@ -92,18 +76,12 @@ def parse_args():
     )
     return parser.parse_args()
 
-
 def load_config(config_path: str) -> dict:
-    """
-    Đọc file cấu hình YAML. Nếu môi trường chưa cài PyYAML, tự động dùng fallback parser
-    để không bị gián đoạn khi chạy trên máy local.
-    """
     try:
         import yaml
         with open(config_path, "r", encoding="utf-8") as f:
             return yaml.safe_load(f)
     except ImportError:
-        # Fallback parser nhẹ cho file YAML chuẩn 2 cấp độ
         config = {}
         cur_section = None
         with open(config_path, "r", encoding="utf-8") as f:
@@ -111,7 +89,6 @@ def load_config(config_path: str) -> dict:
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
-                # Xử lý inline comment
                 if "#" in line:
                     line = line.split("#")[0].strip()
                 if line.endswith(":"):
@@ -121,7 +98,6 @@ def load_config(config_path: str) -> dict:
                     key, val = line.split(":", 1)
                     key = key.strip()
                     val = val.strip().strip('"').strip("'")
-                    # Ép kiểu dữ liệu tự động
                     if val.lower() == "true":
                         val = True
                     elif val.lower() == "false":
@@ -136,20 +112,15 @@ def load_config(config_path: str) -> dict:
                     config[cur_section][key] = val
         return config
 
-
 def get_autocast(device_type: str, enabled: bool):
-    """Hàm helper tương thích cả PyTorch 1.x và 2.x mà không bị warning deprecated."""
     if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
         return torch.amp.autocast(device_type, enabled=enabled)
     return torch.cuda.amp.autocast(enabled=enabled)
 
-
 def get_grad_scaler(device_type: str):
-    """Hàm helper khởi tạo GradScaler chuẩn không bị warning."""
     if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
         return torch.amp.GradScaler(device_type)
     return torch.cuda.amp.GradScaler()
-
 
 def train_one_epoch(
     model: nn.Module,
@@ -162,9 +133,6 @@ def train_one_epoch(
     tgt_vocab_size: int,
     scaler=None,
 ) -> float:
-    """
-    Huấn luyện mô hình qua 1 epoch (hỗ trợ Automatic Mixed Precision AMP để tăng tốc GPU 3x).
-    """
     model.train()
     total_loss = 0.0
     num_batches = len(dataloader)
@@ -184,7 +152,6 @@ def train_one_epoch(
 
         optimizer.zero_grad(set_to_none=True)
 
-        # Chạy Forward pass với Mixed Precision (FP16) trên GPU
         with get_autocast("cuda", enabled=use_amp):
             logits = model(
                 src=src,
@@ -200,7 +167,6 @@ def train_one_epoch(
                 tgt_label.reshape(-1),
             )
 
-        # Backward pass có scale gradient
         if use_amp:
             scaler.scale(loss).backward()
             if clip_grad > 0:
@@ -219,7 +185,6 @@ def train_one_epoch(
 
     return total_loss / max(1, num_batches)
 
-
 def evaluate(
     model: nn.Module,
     dataloader,
@@ -227,9 +192,6 @@ def evaluate(
     device: torch.device,
     tgt_vocab_size: int,
 ) -> tuple[float, float]:
-    """
-    Đánh giá mô hình trên tập validation (dùng autocast để tăng tốc).
-    """
     model.eval()
     total_loss = 0.0
     num_batches = len(dataloader)
@@ -267,9 +229,7 @@ def evaluate(
     perplexity = math.exp(min(avg_loss, 100))
     return avg_loss, perplexity
 
-
 class DummyDataLoader:
-    """DataLoader giả lập để test vòng lặp huấn luyện độc lập."""
 
     def __init__(self, num_batches=10, batch_size=8, src_len=16, tgt_len=20, src_vocab=5000, tgt_vocab=5000):
         self.num_batches = num_batches
@@ -290,12 +250,10 @@ class DummyDataLoader:
     def __iter__(self):
         return iter(self.batches)
 
-
 def main():
     args = parse_args()
     config = load_config(args.config)
 
-    # Ghi đè cấu hình từ CLI nếu có
     if args.tokenizer is not None:
         config["tokenizer"]["type"] = args.tokenizer
     if args.attention is not None:
@@ -303,28 +261,23 @@ def main():
     if args.save_dir is not None:
         config["training"]["save_dir"] = args.save_dir
 
-    # Đồng bộ tên run W&B theo quy ước Mục 8.2: seq2seq-<attention>-<tokenizer>
     if args.tokenizer is not None or args.attention is not None:
         attn_name = config["model"].get("attention_type", "luong")
         tok_name = config["tokenizer"].get("type", "word")
         config["experiment"]["name"] = f"seq2seq-{attn_name}-{tok_name}"
 
-    # 1. Cố định Seed để tái lập kết quả
     seed = config["experiment"].get("seed", 42)
     set_seed(seed)
 
-    # 2. Thiết bị tính toán
     device_name = config["experiment"].get("device", "cuda")
     device = torch.device("cuda" if torch.cuda.is_available() and device_name == "cuda" else "cpu")
     print(f"\n[INFO] Thiết bị sử dụng: {device}")
 
-    # 3. Quản lý Logging W&B
     use_wandb = not args.no_wandb
     wandb_run = None
     if use_wandb:
         try:
             import wandb
-            # Tắt prompt tương tác nếu không có API key để tránh bị treo trên Colab
             if not os.environ.get("WANDB_API_KEY") and not os.path.exists(os.path.expanduser("~/.netrc")):
                 os.environ["WANDB_MODE"] = "disabled"
                 use_wandb = False
@@ -341,7 +294,6 @@ def main():
         except Exception as e:
             use_wandb = False
 
-    # 4. Chuẩn bị DataLoader (Dữ liệu thật hoặc Dữ liệu giả lập)
     src_vocab_size = config["tokenizer"].get("src_vocab_size", 25000)
     tgt_vocab_size = config["tokenizer"].get("tgt_vocab_size", 25000)
     batch_size = args.batch_size or config["data"].get("batch_size", 64)
@@ -352,7 +304,6 @@ def main():
 
     if not is_dummy_mode:
         try:
-            # Thử nạp DataLoader thật từ data/dataset.py của Lê
             from data.dataset import build_dataloader
 
             train_loader = build_dataloader(
@@ -371,7 +322,6 @@ def main():
                 max_seq_len=config["data"].get("max_seq_len", 64),
                 is_train=False,
             )
-            # Tự động đồng bộ vocab_size thực tế từ Tokenizer
             src_vocab_size = train_loader.dataset.src_tokenizer.vocab_size
             tgt_vocab_size = train_loader.dataset.tgt_tokenizer.vocab_size
             print(f"[INFO] Đã nạp thành công DataLoader thật từ module data/dataset.py! Vocab: En={src_vocab_size:,}, Vi={tgt_vocab_size:,}")
@@ -382,13 +332,11 @@ def main():
 
     if is_dummy_mode:
         print("[INFO] Đang chạy với Dummy DataLoader (15 batches train, 5 batches val)...")
-        # Giảm vocab tạm thời cho dummy để tiết kiệm bộ nhớ khi test
         src_vocab_size = min(src_vocab_size, 1000)
         tgt_vocab_size = min(tgt_vocab_size, 1000)
         train_loader = DummyDataLoader(num_batches=15, batch_size=batch_size, src_vocab=src_vocab_size, tgt_vocab=tgt_vocab_size)
         val_loader = DummyDataLoader(num_batches=5, batch_size=batch_size, src_vocab=src_vocab_size, tgt_vocab=tgt_vocab_size)
 
-    # 5. Khởi tạo Mô hình Seq2seq
     model_cfg = config["model"]
     model = Seq2seqModel(
         src_vocab_size=src_vocab_size,
@@ -403,25 +351,20 @@ def main():
         luong_method=model_cfg.get("luong_method", "general"),
     ).to(device)
 
-    # Đếm số lượng tham số huấn luyện
     total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"[INFO] Tổng số tham số mô hình (Trainable Parameters): {total_params:,}")
 
-    # 6. Khởi tạo Optimizer & Loss Criterion
     train_cfg = config["training"]
     lr = float(train_cfg.get("learning_rate", 0.001))
     weight_decay = float(train_cfg.get("weight_decay", 1e-4))
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
-    # Bắt buộc ignore_index = PAD_IDX (0) theo chuẩn Contract
     criterion = nn.CrossEntropyLoss(ignore_index=PAD_IDX)
 
-    # Khởi tạo GradScaler cho Automatic Mixed Precision (Tăng tốc Tensor Cores trên GPU T4)
     scaler = get_grad_scaler("cuda") if device.type == "cuda" else None
     if scaler:
         print("[INFO] Đã bật Automatic Mixed Precision (FP16 AMP) để tăng tốc GPU tối đa!")
 
-    # Tham số huấn luyện
     epochs = args.epochs or train_cfg.get("epochs", 15)
     clip_grad = float(train_cfg.get("clip_grad", 1.0))
     initial_tf = float(train_cfg.get("teacher_forcing_ratio", 0.5))
@@ -443,10 +386,8 @@ def main():
     for epoch in range(1, epochs + 1):
         start_time = time.time()
 
-        # Tính Teacher Forcing decaying theo epoch
         cur_tf_ratio = max(min_tf, initial_tf - (epoch - 1) * tf_decay)
 
-        # 1. Train 1 epoch
         train_loss = train_one_epoch(
             model=model,
             dataloader=train_loader,
@@ -459,7 +400,6 @@ def main():
             scaler=scaler,
         )
 
-        # 2. Đánh giá Validation
         val_loss, val_ppl = evaluate(
             model=model,
             dataloader=val_loader,
@@ -479,7 +419,6 @@ def main():
             f"TF Ratio: {cur_tf_ratio:.2f}"
         )
 
-        # 3. Đồng bộ lên W&B theo chuẩn Mục 8.2
         if use_wandb and wandb_run:
             wandb_run.log(
                 {
@@ -493,7 +432,6 @@ def main():
                 }
             )
 
-        # 4. Lưu Checkpoint theo đúng chuẩn Dictionary Mục 8.1
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             patience_counter = 0
@@ -505,7 +443,7 @@ def main():
                 "model_state_dict": model.state_dict(),
                 "optimizer_state_dict": optimizer.state_dict(),
                 "val_loss": val_loss,
-                "val_bleu": 0.0,  # Sẽ được cập nhật khi chạy eval.py
+                "val_bleu": 0.0,
                 "config": config,
                 "src_vocab_size": src_vocab_size,
                 "tgt_vocab_size": tgt_vocab_size,
@@ -521,7 +459,6 @@ def main():
     print("\n" + "=" * 70)
     print(f"HUẤN LUYỆN HOÀN TẤT! File checkpoint tốt nhất: {best_checkpoint_path}")
     print("=" * 70)
-
 
 if __name__ == "__main__":
     main()

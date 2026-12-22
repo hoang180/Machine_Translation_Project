@@ -1,12 +1,3 @@
-"""
-Script: demo.py
-Phụ trách: Hoàng (Phần 2)
-Chức năng: Demo dịch máy Anh - Việt tương tác (CLI hoặc Gradio Web UI).
-- Hỗ trợ nạp đồng thời mô hình Seq2seq (Hoàng) và Transformer (Sơn) từ checkpoint.
-- Giải mã bằng Greedy Search hoặc Beam Search (có Length Penalty & Repetition Penalty).
-- Xuất và lưu biểu đồ Attention Heatmap (300 DPI) cho câu vừa dịch.
-"""
-
 import os
 import sys
 import time
@@ -21,7 +12,6 @@ from utils.visualize import plot_attention_heatmap
 from data.dataset import get_tokenizer_pair
 from data.preprocess import normalize_text
 from eval import load_model_from_checkpoint
-
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Demo dịch máy Anh - Việt tương tác (Seq2seq & Transformer)")
@@ -80,7 +70,6 @@ def parse_args():
     )
     return parser.parse_args()
 
-
 def translate_sentence(
     text: str,
     model,
@@ -94,9 +83,6 @@ def translate_sentence(
     save_attn_path: str = None,
     title: str = "Attention Alignment Heatmap",
 ) -> dict:
-    """
-    Dịch một câu tiếng Anh sang tiếng Việt, đo thời gian và vẽ Attention Heatmap (nếu có save_attn_path).
-    """
     cleaned = normalize_text(text, is_vietnamese=False)
     if not cleaned:
         return {"translation": "", "time_ms": 0.0, "attn_path": None}
@@ -150,9 +136,7 @@ def translate_sentence(
         "attn_path": saved_path,
     }
 
-
 def load_available_models(args, device: str) -> list[dict]:
-    """Nạp các mô hình có checkpoint tồn tại trên đĩa."""
     loaded = []
     candidates = [("Seq2seq", args.seq2seq_ckpt), ("Transformer", args.transformer_ckpt)]
 
@@ -177,9 +161,7 @@ def load_available_models(args, device: str) -> list[dict]:
         )
     return loaded
 
-
 def run_cli(models_info: list[dict], args, device: str):
-    """Chế độ chạy dòng lệnh tương tác (Interactive CLI)."""
     print("\n" + "=" * 65)
     print("DEMO DỊCH MÁY ANH - VIỆT TƯƠNG TÁC (Gõ 'exit' hoặc 'quit' để thoát)")
     print(f"Mô hình đang bật: {', '.join(m['name'] for m in models_info)} | Beam={args.beam_size}")
@@ -222,9 +204,7 @@ def run_cli(models_info: list[dict], args, device: str):
             if res["attn_path"]:
                 print(f"              Attention Map: {res['attn_path']}")
 
-
 def run_gradio(models_info: list[dict], args, device: str):
-    """Chế độ giao diện Web Gradio (nếu có cài gradio)."""
     try:
         import gradio as gr
     except ImportError:
@@ -276,7 +256,6 @@ def run_gradio(models_info: list[dict], args, device: str):
     )
     demo.launch(share=False)
 
-
 def main():
     args = parse_args()
     set_seed(42)
@@ -311,7 +290,6 @@ def main():
         run_gradio(models_info, args, device=device)
     else:
         run_cli(models_info, args, device=device)
-
 
 if __name__ == "__main__":
     main()

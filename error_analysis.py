@@ -1,17 +1,3 @@
-"""
-Script: error_analysis.py
-Phụ trách: Hoàng (Phần 2)
-Chức năng:
-1. Benchmark chiến lược giải mã trên tập test tst2013:
-   - Greedy Search (k=1) vs Beam Search (k=3, k=5, có/không Length Penalty alpha=0.6).
-   - Đo điểm SacreBLEU và tốc độ giải mã (ms/câu, sent/s).
-2. Phân tích lỗi (Error Analysis) theo độ dài câu nguồn:
-   - Ngắn (<15 từ), Trung bình (15-30 từ), Dài (>30 từ).
-   - Tính BLEU riêng từng nhóm để đối chiếu hiện tượng suy giảm ngữ cảnh xa.
-   - Xuất file CSV/JSON gồm các cặp câu dịch tốt nhất & tệ nhất (theo sentence BLEU)
-     phục vụ trực tiếp cho mục Error Analysis trong báo cáo ACL.
-"""
-
 import os
 import sys
 import csv
@@ -99,7 +85,6 @@ def decode_corpus(
     max_len: int = 60,
     device: str = "cpu",
 ) -> tuple[list[str], float]:
-    """Dịch toàn bộ tập câu và trả về (hypotheses, elapsed_seconds)."""
     hypotheses = []
     t_start = time.perf_counter()
 
@@ -135,12 +120,10 @@ def decode_corpus(
 
 
 def compute_sentence_bleu(hyp: str, ref: str) -> float:
-    """Tính điểm BLEU ở mức câu để xếp hạng bản dịch tốt/xấu."""
     try:
         import sacrebleu
         return round(sacrebleu.sentence_bleu(hyp, [ref]).score, 2)
     except Exception:
-        # Fallback đơn giản theo tỉ lệ trùng từ (Jaccard) nếu thiếu sacrebleu
         h_set = set(hyp.lower().split())
         r_set = set(ref.lower().split())
         if not h_set or not r_set:
@@ -153,12 +136,6 @@ def analyze_by_length(
     ref_lines: list[str],
     hyp_lines: list[str],
 ) -> tuple[dict, list[dict]]:
-    """
-    Phân loại câu theo độ dài câu nguồn:
-    - short:  < 15 từ
-    - medium: 15 - 30 từ
-    - long:   > 30 từ
-    """
     buckets = {
         "short (<15)": {"hyps": [], "refs": []},
         "medium (15-30)": {"hyps": [], "refs": []},
@@ -229,7 +206,6 @@ def main():
     n_samples = len(src_lines)
     print(f"[INFO] Tổng số câu kiểm tra: {n_samples:,} | Tokenizer: {tokenizer_type}")
 
-    # 1. Benchmark chiến lược giải mã (nếu bật --benchmark_decoding)
     if args.benchmark_decoding:
         configs = [
             ("Greedy (k=1)", 1, 0.0),
@@ -267,7 +243,7 @@ def main():
             }
             bench_rows.append(row)
             print(
-                f"  • {label:24s} | BLEU: {row['bleu']:5.2f} | "
+                f"  - {label:24s} | BLEU: {row['bleu']:5.2f} | "
                 f"{row['ms_per_sent']:7.2f} ms/câu ({row['sent_per_sec']:5.2f} sent/s)"
             )
 
@@ -278,7 +254,6 @@ def main():
             writer.writerows(bench_rows)
         print(f"[SAVED] Bảng benchmark decoding -> {bench_csv}")
 
-    # 2. Phân tích lỗi theo độ dài câu nguồn
     print(f"\n[INFO] Đang giải mã phân tích lỗi theo độ dài (k={args.beam_size}, alpha={args.alpha})...")
     hyps, elapsed = decode_corpus(
         model, src_tok, tgt_tok, src_lines,
@@ -294,9 +269,8 @@ def main():
     print(f"PHÂN TÍCH BLEU THEO ĐỘ DÀI CÂU (Overall BLEU = {overall['bleu']})")
     print("=" * 75)
     for b_name, b_stats in bucket_summary.items():
-        print(f"  • {b_name:16s} | Số câu: {b_stats['count']:4d} | BLEU: {b_stats['bleu']:5.2f}")
+        print(f"  - {b_name:16s} | Số câu: {b_stats['count']:4d} | BLEU: {b_stats['bleu']:5.2f}")
 
-    # Lưu kết quả tổng hợp độ dài ra JSON
     summary_json = os.path.join(args.out_dir, "length_analysis.json")
     with open(summary_json, "w", encoding="utf-8") as f:
         json.dump(
@@ -311,7 +285,6 @@ def main():
             indent=2,
         )
 
-    # Sắp xếp câu để lọc Top 20 dịch tốt nhất & Top 20 dịch kém nhất (Error Analysis)
     sorted_samples = sorted(detailed_samples, key=lambda x: x["sentence_bleu"])
     worst_20 = sorted_samples[:20]
     best_20 = sorted_samples[-20:][::-1]

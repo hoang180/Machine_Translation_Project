@@ -1,8 +1,3 @@
-# ==============================================================================
-# Cấu hình nâng cấp (Seq2seq Improved) — Hướng phát triển mở rộng
-# Phụ trách: Hoàng (Phần 2) | Giữ nguyên baseline ở configs/seq2seq_config.yaml
-# ==============================================================================
-
 experiment:
   name: "seq2seq-bahdanau-bpe-improved"
   project: "btl-dl-translation-iwslt15"

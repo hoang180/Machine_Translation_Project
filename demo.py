@@ -1,12 +1,3 @@
-"""
-Script: demo.py
-Phụ trách: Hoàng (Phần 2)
-Chức năng: Demo dịch máy Anh - Việt tương tác (CLI hoặc Gradio Web UI).
-- Hỗ trợ nạp đồng thời mô hình Seq2seq (Hoàng) và Transformer (Sơn) từ checkpoint.
-- Giải mã bằng Greedy Search hoặc Beam Search (có Length Penalty & Repetition Penalty).
-- Xuất và lưu biểu đồ Attention Heatmap (300 DPI) cho câu vừa dịch.
-"""
-
 import os
 import re
 import sys
@@ -36,7 +27,7 @@ def parse_args():
         "--transformer_ckpt",
         type=str,
         default=None,
-        help="Đường dẫn checkpoint mô hình Transformer (tùy chọn để so sánh song song)",
+        help="Đường dẫn checkpoint mô hình Transformer",
     )
     parser.add_argument(
         "--beam_size",
@@ -66,7 +57,7 @@ def parse_args():
         "--text",
         type=str,
         default=None,
-        help="Dịch nhanh 1 câu tiếng Anh rồi thoát (nếu bỏ trống sẽ chạy chế độ tương tác)",
+        help="Dịch nhanh 1 câu tiếng Anh rồi thoát",
     )
     parser.add_argument(
         "--save_dir",
@@ -77,17 +68,12 @@ def parse_args():
     parser.add_argument(
         "--gradio",
         action="store_true",
-        help="Khởi chạy giao diện web Gradio (cần cài đặt thư viện gradio)",
+        help="Khởi chạy giao diện web Gradio",
     )
     return parser.parse_args()
 
 
 def format_demo_input(text: str) -> str:
-    """
-    Chuẩn hóa văn bản nhập tay theo định dạng IWSLT'15:
-    tách dấu câu dính liền từ (ví dụ 'cute.' -> 'cute .', 'it\\'s' -> 'it \\'s')
-    để tránh từ điển Word/BPE đánh nhầm thành <unk>.
-    """
     cleaned = normalize_text(text, is_vietnamese=False)
     if not cleaned:
         return ""
@@ -110,9 +96,6 @@ def translate_sentence(
     save_attn_path: str = None,
     title: str = "Attention Alignment Heatmap",
 ) -> dict:
-    """
-    Dịch một câu tiếng Anh sang tiếng Việt, đo thời gian và vẽ Attention Heatmap (nếu có save_attn_path).
-    """
     cleaned = format_demo_input(text)
     if not cleaned:
         return {"translation": "", "time_ms": 0.0, "attn_path": None}
@@ -168,7 +151,6 @@ def translate_sentence(
 
 
 def load_available_models(args, device: str) -> list[dict]:
-    """Nạp các mô hình có checkpoint tồn tại trên đĩa."""
     loaded = []
     candidates = [("Seq2seq", args.seq2seq_ckpt), ("Transformer", args.transformer_ckpt)]
 
@@ -195,7 +177,6 @@ def load_available_models(args, device: str) -> list[dict]:
 
 
 def run_cli(models_info: list[dict], args, device: str):
-    """Chế độ chạy dòng lệnh tương tác (Interactive CLI)."""
     print("\n" + "=" * 65)
     print("DEMO DỊCH MÁY ANH - VIỆT TƯƠNG TÁC (Gõ 'exit' hoặc 'quit' để thoát)")
     print(f"Mô hình đang bật: {', '.join(m['name'] for m in models_info)} | Beam={args.beam_size}")
@@ -243,7 +224,6 @@ def run_cli(models_info: list[dict], args, device: str):
 
 
 def run_gradio(models_info: list[dict], args, device: str):
-    """Chế độ giao diện Web Gradio (nếu có cài gradio)."""
     try:
         import gradio as gr
     except ImportError:
@@ -290,7 +270,7 @@ def run_gradio(models_info: list[dict], args, device: str):
             gr.Markdown(label="Kết quả dịch tiếng Việt"),
             gr.Image(type="filepath", label="Attention Alignment Heatmap"),
         ],
-        title="🇻🇳🇬🇧 Demo Dịch Máy Anh - Việt (Seq2seq Attention & Transformer)",
+        title="Demo Dịch Máy Anh - Việt (Seq2seq Attention & Transformer)",
         description="Đề tài 8 - Môn Học Sâu (Deep Learning)",
     )
     demo.launch(share=False)

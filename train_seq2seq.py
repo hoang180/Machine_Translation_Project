@@ -1,17 +1,3 @@
-"""
-Script: train_seq2seq.py
-Phụ trách: Hoàng (Phần 2)
-Chức năng: Huấn luyện mô hình Seq2seq LSTM + Attention (Luong/Bahdanau) cho bài toán Dịch máy Anh - Việt.
-Tuân thủ 100% Interface Contract (Mục 6, 8, 9 của file Quy ước 01).
-Hỗ trợ:
-- Đọc cấu hình từ file YAML (configs/seq2seq_config.yaml)
-- Chế độ nạp dữ liệu thật (từ data/dataset.py của Lê) HOẶC chế độ giả lập (--dummy) để test loop ngay
-- Teacher Forcing decaying theo từng epoch
-- Gradient Clipping chống exploding gradient
-- Lưu Checkpoint best_model.pt theo chuẩn dictionary Mục 8.1
-- Đồng bộ log chỉ số lên Weights & Biases (W&B)
-"""
-
 import os
 import sys
 import time
@@ -22,7 +8,6 @@ try:
 except ImportError:
     yaml = None
 
-# Giảm phân mảnh bộ nhớ CUDA với chuỗi có độ dài thay đổi (dynamic padding)
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import torch
@@ -33,7 +18,6 @@ from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from tqdm import tqdm
 
-# Thêm thư mục gốc vào path để import
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from utils.common import (
@@ -50,7 +34,7 @@ from utils.loss import LabelSmoothingLoss
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Huấn luyện mô hình Seq2seq Anh - Việt (Hoàng - Phần 2)")
+    parser = argparse.ArgumentParser(description="Huấn luyện mô hình Seq2seq Anh - Việt")
     parser.add_argument(
         "--config",
         type=str,
@@ -60,7 +44,7 @@ def parse_args():
     parser.add_argument(
         "--dummy",
         action="store_true",
-        help="Chạy ở chế độ dữ liệu giả lập (để test toàn bộ training pipeline khi chưa có data từ Lê)",
+        help="Chạy ở chế độ dữ liệu giả lập",
     )
     parser.add_argument(
         "--epochs",
@@ -102,13 +86,13 @@ def parse_args():
     parser.add_argument(
         "--input_feeding",
         action="store_true",
-        help="Bật Input Feeding (Luong et al., 2015) cho LSTM Decoder",
+        help="Bật Input Feeding cho LSTM Decoder",
     )
     parser.add_argument(
         "--label_smoothing",
         type=float,
         default=None,
-        help="Hệ số Label Smoothing Loss (ví dụ 0.1; 0.0 = CrossEntropy chuẩn)",
+        help="Hệ số Label Smoothing Loss (0.0 = CrossEntropy chuẩn)",
     )
     parser.add_argument(
         "--lr_scheduler",
@@ -138,22 +122,17 @@ def parse_args():
         "--log_interval",
         type=int,
         default=None,
-        help="In tiến độ sau mỗi N batch (ví dụ 200 khi chạy Kaggle tắt tqdm)",
+        help="In tiến độ sau mỗi N batch",
     )
     return parser.parse_args()
 
 
 def load_config(config_path: str) -> dict:
-    """
-    Đọc file cấu hình YAML. Nếu môi trường chưa cài PyYAML, tự động dùng fallback parser
-    để không bị gián đoạn khi chạy trên máy local.
-    """
     try:
         import yaml
         with open(config_path, "r", encoding="utf-8") as f:
             return yaml.safe_load(f)
     except ImportError:
-        # Fallback parser nhẹ cho file YAML chuẩn 2 cấp độ
         config = {}
         cur_section = None
         with open(config_path, "r", encoding="utf-8") as f:
@@ -161,7 +140,6 @@ def load_config(config_path: str) -> dict:
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
-                # Xử lý inline comment
                 if "#" in line:
                     line = line.split("#")[0].strip()
                 if line.endswith(":"):
@@ -171,7 +149,6 @@ def load_config(config_path: str) -> dict:
                     key, val = line.split(":", 1)
                     key = key.strip()
                     val = val.strip().strip('"').strip("'")
-                    # Ép kiểu dữ liệu tự động
                     if val.lower() == "true":
                         val = True
                     elif val.lower() == "false":
@@ -188,14 +165,12 @@ def load_config(config_path: str) -> dict:
 
 
 def get_autocast(device_type: str, enabled: bool):
-    """Hàm helper tương thích cả PyTorch 1.x và 2.x mà không bị warning deprecated."""
     if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
         return torch.amp.autocast(device_type, enabled=enabled)
     return torch.cuda.amp.autocast(enabled=enabled)
 
 
 def get_grad_scaler(device_type: str):
-    """Hàm helper khởi tạo GradScaler chuẩn không bị warning."""
     if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
         return torch.amp.GradScaler(device_type)
     return torch.cuda.amp.GradScaler()
@@ -215,9 +190,6 @@ def train_one_epoch(
     log_interval: int = 0,
     is_main: bool = True,
 ) -> float:
-    """
-    Huấn luyện mô hình qua 1 epoch (hỗ trợ FP16 AMP, tích lũy gradient và DDP).
-    """
     model.train()
     total_loss = 0.0
     num_batches = len(dataloader)
@@ -238,7 +210,6 @@ def train_one_epoch(
         tgt_input = tgt[:, :-1]
         tgt_label = tgt[:, 1:]
 
-        # Chạy Forward pass với Mixed Precision (FP16) trên GPU
         with get_autocast("cuda", enabled=use_amp):
             logits = model(
                 src=src,
@@ -295,9 +266,6 @@ def evaluate(
     tgt_vocab_size: int,
     ce_criterion: nn.Module = None,
 ) -> tuple[float, float]:
-    """
-    Đánh giá mô hình trên tập validation (PPL luôn tính theo Cross-Entropy chuẩn).
-    """
     model.eval()
     total_loss = 0.0
     total_ce = 0.0
@@ -342,8 +310,6 @@ def evaluate(
 
 
 class DummyDataLoader:
-    """DataLoader giả lập để test vòng lặp huấn luyện độc lập."""
-
     def __init__(self, num_batches=10, batch_size=8, src_len=16, tgt_len=20, src_vocab=5000, tgt_vocab=5000):
         self.num_batches = num_batches
         self.batches = [
@@ -368,7 +334,6 @@ def main():
     args = parse_args()
     config = load_config(args.config)
 
-    # Ghi đè cấu hình từ CLI nếu có
     if args.tokenizer is not None:
         config["tokenizer"]["type"] = args.tokenizer
     if args.attention is not None:
@@ -386,13 +351,11 @@ def main():
     if args.multi_gpu:
         config["experiment"]["multi_gpu"] = True
 
-    # Đồng bộ tên run W&B theo quy ước Mục 8.2: seq2seq-<attention>-<tokenizer>
     if args.tokenizer is not None or args.attention is not None:
         attn_name = config["model"].get("attention_type", "luong")
         tok_name = config["tokenizer"].get("type", "word")
         config["experiment"]["name"] = f"seq2seq-{attn_name}-{tok_name}"
 
-    # Khởi tạo môi trường DDP nếu chạy qua torchrun
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
     is_ddp = world_size > 1
     rank = int(os.environ.get("RANK", "0"))
@@ -407,7 +370,6 @@ def main():
         device_name = config["experiment"].get("device", "cuda")
         device = torch.device("cuda" if torch.cuda.is_available() and device_name == "cuda" else "cpu")
 
-    # 1. Cố định Seed để tái lập kết quả
     seed = config["experiment"].get("seed", 42)
     set_seed(seed)
 
@@ -422,7 +384,6 @@ def main():
 
 
 def _run_training(args, config, device, is_ddp, world_size, rank, local_rank, is_main):
-    # 3. Quản lý Logging W&B (chỉ rank 0)
     use_wandb = (not args.no_wandb) and is_main
     wandb_run = None
     if use_wandb:
@@ -444,7 +405,6 @@ def _run_training(args, config, device, is_ddp, world_size, rank, local_rank, is
         except Exception:
             use_wandb = False
 
-    # 4. Chuẩn bị DataLoader (Dữ liệu thật hoặc Dữ liệu giả lập)
     src_vocab_size = config["tokenizer"].get("src_vocab_size", 25000)
     tgt_vocab_size = config["tokenizer"].get("tgt_vocab_size", 25000)
     batch_size = args.batch_size or config["data"].get("batch_size", 64)
@@ -514,7 +474,6 @@ def _run_training(args, config, device, is_ddp, world_size, rank, local_rank, is
         train_loader = DummyDataLoader(num_batches=15, batch_size=batch_size, src_vocab=src_vocab_size, tgt_vocab=tgt_vocab_size)
         val_loader = DummyDataLoader(num_batches=5, batch_size=batch_size, src_vocab=src_vocab_size, tgt_vocab=tgt_vocab_size)
 
-    # 5. Khởi tạo Mô hình Seq2seq
     model_cfg = config["model"]
     use_input_feeding = bool(model_cfg.get("use_input_feeding", False))
     raw_model = Seq2seqModel(
@@ -544,7 +503,6 @@ def _run_training(args, config, device, is_ddp, world_size, rank, local_rank, is
         if args.multi_gpu and device.type == "cuda" and torch.cuda.device_count() > 1 and is_main:
             print("[WARN] Để dùng cả 2 GPU T4 không bị OOM/nghẽn GIL, hãy khởi chạy bằng 'torchrun --standalone --nproc_per_node=2 train_seq2seq.py ...'")
 
-    # 6. Khởi tạo Optimizer, LR Scheduler & Loss Criterion
     train_cfg = config["training"]
     lr = float(train_cfg.get("learning_rate", 0.001))
     weight_decay = float(train_cfg.get("weight_decay", 1e-4))
@@ -609,7 +567,6 @@ def _run_training(args, config, device, is_ddp, world_size, rank, local_rank, is
 
         cur_tf_ratio = max(min_tf, initial_tf - (epoch - 1) * tf_decay)
 
-        # 1. Train 1 epoch
         train_loss = train_one_epoch(
             model=model,
             dataloader=train_loader,
@@ -629,7 +586,6 @@ def _run_training(args, config, device, is_ddp, world_size, rank, local_rank, is
             dist.all_reduce(loss_t, op=dist.ReduceOp.SUM)
             train_loss = loss_t.item() / world_size
 
-        # 2. Đánh giá Validation trên rank 0 rồi đồng bộ chỉ số sang các rank khác
         if is_main:
             val_loss, val_ppl = evaluate(
                 model=raw_model,
@@ -678,7 +634,6 @@ def _run_training(args, config, device, is_ddp, world_size, rank, local_rank, is
                     }
                 )
 
-        # 4. Lưu Checkpoint (cả 2 rank đều kiểm tra cùng val_loss để dừng đồng bộ)
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             patience_counter = 0
@@ -706,7 +661,6 @@ def _run_training(args, config, device, is_ddp, world_size, rank, local_rank, is
                     print(f"\n[INFO] Dừng sớm (Early Stopping) sau {epoch} epochs vì val_loss không cải thiện trong {patience} epochs liên tiếp.")
                 break
 
-        # Dọn cache CUDA giữa các epoch để tránh phân mảnh bộ nhớ
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
